@@ -1,0 +1,123 @@
+# =============================================================================
+# BMS2 — Home Assistant Virtual Building Configuration (Zone 3: Devices)
+# Exposes REST API at :8123 (/api/, /api/states, /api/services/<domain>/<svc>)
+# Virtual entities match `api/migrations/002_seed_demo_data.sql`
+# =============================================================================
+
+default_config:
+api:
+
+homeassistant:
+  name: "BMS2 Simulated Campus Building"
+  unit_system: metric
+  time_zone: "Asia/Phnom_Penh"
+
+# Backing helpers so virtual switches, lights, and AC relays persist state
+input_boolean:
+  study_light_1_relay:
+    name: "Study Room Light 1 Relay"
+    initial: true
+  lobby_fan_2_relay:
+    name: "Lobby Fan 2 Relay"
+    initial: false
+  bms_7_light_relay:
+    name: "Floor 2 Corridor Light Relay"
+    initial: false
+  meeting_room_ac_1_cooler:
+    name: "Meeting Room 1 AC Compressor"
+    initial: true
+  floor2_lab_ac_1_cooler:
+    name: "Floor 2 Lab AC Compressor"
+    initial: true
+
+input_number:
+  meeting_room_ambient_temp:
+    name: "Meeting Room 1 Ambient Temperature"
+    initial: 25.5
+    min: 16
+    max: 38
+    step: 0.5
+    unit_of_measurement: "°C"
+  floor2_lab_ambient_temp:
+    name: "Floor 2 Lab Ambient Temperature"
+    initial: 24.5
+    min: 16
+    max: 38
+    step: 0.5
+    unit_of_measurement: "°C"
+
+template:
+  - sensor:
+      - name: "Meeting Room 1 Temperature"
+        unique_id: bms_meeting_room_1_temp
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.meeting_room_ambient_temp') | float(25.5) }}"
+      - name: "Floor 2 Lab Temperature"
+        unique_id: bms_floor2_lab_temp
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.floor2_lab_ambient_temp') | float(24.5) }}"
+
+  - switch:
+      - name: "Study Light 1"
+        unique_id: study_light_1
+        state: "{{ is_state('input_boolean.study_light_1_relay', 'on') }}"
+        turn_on:
+          service: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.study_light_1_relay
+        turn_off:
+          service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.study_light_1_relay
+
+      - name: "Lobby Fan 2"
+        unique_id: lobby_fan_2
+        state: "{{ is_state('input_boolean.lobby_fan_2_relay', 'on') }}"
+        turn_on:
+          service: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.lobby_fan_2_relay
+        turn_off:
+          service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.lobby_fan_2_relay
+
+  - light:
+      - name: "BMS 7"
+        unique_id: bms_7
+        state: "{{ is_state('input_boolean.bms_7_light_relay', 'on') }}"
+        turn_on:
+          service: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.bms_7_light_relay
+        turn_off:
+          service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.bms_7_light_relay
+
+climate:
+  - platform: generic_thermostat
+    name: "Meeting Room AC 1"
+    unique_id: meeting_room_ac_1
+    heater: input_boolean.meeting_room_ac_1_cooler
+    target_sensor: sensor.meeting_room_1_temperature
+    ac_mode: true
+    min_temp: 18
+    max_temp: 30
+    target_temp: 24.0
+    initial_hvac_mode: "cool"
+
+  - platform: generic_thermostat
+    name: "Floor2 Lab AC 1"
+    unique_id: floor2_lab_ac_1
+    heater: input_boolean.floor2_lab_ac_1_cooler
+    target_sensor: sensor.floor2_lab_temperature
+    ac_mode: true
+    min_temp: 18
+    max_temp: 30
+    target_temp: 23.0
+    initial_hvac_mode: "cool"
+
+automation: !include automations.yaml

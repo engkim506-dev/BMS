@@ -1,0 +1,27 @@
+- id: bms2_after_hours_shutdown
+  alias: "BMS2 — Scheduled Non-Critical Shutdown at 18:00"
+  description: "Turns off non-lab AC, lights, and fans at 18:00 on weekdays."
+  trigger:
+    - platform: time
+      at: "18:00:00"
+  condition:
+    - condition: time
+      weekday:
+        - mon
+        - tue
+        - wed
+        - thu
+        - fri
+  action:
+    - service: climate.turn_off
+      target:
+        entity_id: climate.meeting_room_ac_1
+    - service: switch.turn_off
+      target:
+        entity_id:
+          - switch.study_light_1
+          - switch.lobby_fan_2
+    - service: light.turn_off
+      target:
+        entity_id: light.bms_7
+  mode: single

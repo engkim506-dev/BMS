@@ -1,0 +1,83 @@
+name: BMS2 CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  api-checks:
+    name: API (Lint & Tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  web-checks:
+    name: Web (Lint, Tests & Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  ml-checks:
+    name: ML Service (Pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ml-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: ml-service/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: pytest -v
+
+  infra-and-secrets-check:
+    name: Infra Config & Secret Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure no .env file is tracked in Git
+        run: |
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "ERROR: .env must never be committed to Git!"
+            exit 1
+          fi
+      - name: Validate Docker Compose syntax
+        run: docker compose --env-file .env.example config -q
+      - name: Validate Node-RED flows.json and embedded JS functions
+        run: |
+          node -e "
+          const fs = require('fs');
+          const flows = JSON.parse(fs.readFileSync('infra/nodered/flows.json', 'utf8'));
+          for (const n of flows) {
+            if (n.type === 'function') new Function('msg', 'flow', 'global', n.func);
+          }
+          console.log('Validated', flows.length, 'Node-RED nodes.');
+          "

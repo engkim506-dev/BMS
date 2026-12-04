@@ -1,0 +1,223 @@
+name: bms2
+
+# =============================================================================
+# BMS2 — Reproducible Local Stack (Phase 2 Foundation)
+# Enforces the 3-Zone Security Architecture:
+#   - client_net : Browser/Web (:3000), Node-RED (:1880) -> Express API (:5000)
+#   - core_net   : Express API (:5000) <-> MySQL (:3306, unexposed) & ML (:8000)
+#   - device_net : Express API (:5000) <-> Home Assistant (:8123) & Mosquitto (:1883)
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # ZONE 2 (CORE): MySQL 8.0 — Isolated inside core_net (NO host port exposed)
+  # ---------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: bms-mysql
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Phnom_Penh}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-bms_local_root_change_me}
+      MYSQL_DATABASE: ${DB_NAME:-bms_db}
+      MYSQL_USER: ${DB_USER:-bms_app}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-bms_local_app_change_me}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./api/migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - core_net
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+
+  # ---------------------------------------------------------------------------
+  # ZONE 2 (CORE): Python ML Microservice (FastAPI + Scikit-learn)
+  # ---------------------------------------------------------------------------
+  ml-service:
+    build:
+      context: ./ml-service
+      dockerfile: Dockerfile
+    container_name: bms-ml-service
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Phnom_Penh}
+      PORT: ${ML_SERVICE_PORT:-8000}
+    networks:
+      - core_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # ZONE 3 (DEVICES): Eclipse Mosquitto MQTT Broker (:1883)
+  # ---------------------------------------------------------------------------
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: bms-mosquitto
+    restart: unless-stopped
+    ports:
+      - "${MQTT_PORT:-1883}:1883"
+    volumes:
+      - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+    networks:
+      - device_net
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -p 1883 -t '$$SYS/broker/uptime' -C 1 -W 3 >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # ZONE 3 (DEVICES): Home Assistant — Virtual Building State Machine (:8123)
+  # ---------------------------------------------------------------------------
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: bms-homeassistant
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Phnom_Penh}
+    ports:
+      - "${HA_PORT:-8123}:8123"
+    volumes:
+      - ./infra/homeassistant/configuration.yaml:/config/configuration.yaml:ro
+      - ./infra/homeassistant/automations.yaml:/config/automations.yaml:ro
+      - ha_config:/config
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    networks:
+      - device_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8123/manifest.json >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  # ---------------------------------------------------------------------------
+  # ZONE 2 (CORE): Express API Gateway (:5000) — "The Single Door In"
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: bms-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      API_PORT: 5000
+      DB_HOST: mysql
+      DB_PORT: 3306
+      ML_SERVICE_URL: http://ml-service:8000
+      HA_BASE_URL: http://homeassistant:8123
+      MQTT_URL: mqtt://mosquitto:1883
+    ports:
+      - "${API_PORT:-5000}:5000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      ml-service:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+    networks:
+      - client_net
+      - core_net
+      - device_net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # ZONE 1 (CLIENTS): Node-RED — 5-Minute Simulated Electricity Meter (:1880)
+  # Note: Connects to client_net (POST /api/energy) + device_net (read-only HA)
+  #       Cannot reach core_net (MySQL is completely unreachable from Node-RED).
+  # ---------------------------------------------------------------------------
+  nodered:
+    image: nodered/node-red:latest
+    container_name: bms-nodered
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Phnom_Penh}
+      API_INTERNAL_URL: http://api:5000
+      HA_BASE_URL: http://homeassistant:8123
+      HA_TOKEN: ${HA_TOKEN:-replace-with-home-assistant-long-lived-access-token}
+      INGEST_KEY: ${INGEST_KEY:-change-me-local-nodered-ingest-key-2026}
+    ports:
+      - "${NODERED_PORT:-1880}:1880"
+    volumes:
+      - ./infra/nodered/flows.json:/data/flows.json
+      - ./infra/nodered/settings.js:/data/settings.js:ro
+      - nodered_data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - client_net
+      - device_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:1880/ >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # ZONE 1 (CLIENTS): React 18 + Vite Web Application (:3000)
+  # ---------------------------------------------------------------------------
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: bms-web
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5000/api}
+      VITE_POLL_INTERVAL_MS: ${VITE_POLL_INTERVAL_MS:-60000}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - client_net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+networks:
+  client_net:
+    driver: bridge
+  core_net:
+    driver: bridge
+  device_net:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  mosquitto_data:
+  mosquitto_log:
+  ha_config:
+  nodered_data:
