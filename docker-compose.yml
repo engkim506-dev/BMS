@@ -192,7 +192,7 @@ services:
     container_name: bms-web
     restart: unless-stopped
     environment:
-      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5000/api}
+      VITE_DEV_PROXY_TARGET: http://api:5000
       VITE_POLL_INTERVAL_MS: ${VITE_POLL_INTERVAL_MS:-60000}
     ports:
       - "${WEB_PORT:-3000}:3000"
