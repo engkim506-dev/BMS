@@ -70,7 +70,10 @@ jobs:
             exit 1
           fi
       - name: Validate Docker Compose syntax
-        run: docker compose --env-file .env.example config -q
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          rm -f .env
       - name: Validate Node-RED flows.json and embedded JS functions
         run: |
           node -e "
